@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Verifiable Pong - RISC Zero</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 20px;
+            background: #111;
+            color: #fff;
+            font-family: monospace;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        canvas {
+            border: 2px solid #fff;
+            background: #000;
+        }
+        #info {
+            margin-top: 20px;
+            text-align: center;
+        }
+        #controls {
+            margin-top: 10px;
+        }
+        button {
+            padding: 10px 20px;
+            margin: 0 5px;
+            background: #333;
+            color: #fff;
+            border: 1px solid #fff;
+            cursor: pointer;
+        }
+        button:hover {
+            background: #555;
+        }
+        #status {
+            margin-top: 10px;
+            padding: 10px;
+            background: #222;
+            border: 1px solid #444;
+            min-height: 20px;
+        }
+        .connected { color: #4f4; }
+        .disconnected { color: #f44; }
+        .proving { color: #ff4; }
+        
+        /* Progress bar styles */
+        #proofProgress {
+            margin-top: 20px;
+            width: 100%;
+            max-width: 800px;
+            display: none;
+        }
+        .progress-container {
+            width: 100%;
+            height: 30px;
+            background: #222;
+            border: 2px solid #444;
+            border-radius: 5px;
+            overflow: hidden;
+            position: relative;
+        }
+        .progress-bar {
+            height: 100%;
+            background: linear-gradient(90deg, #4f4, #6f6);
+            transition: width 0.5s ease;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+        }
+        .progress-bar::after {
+            content: attr(data-percent);
+            color: #000;
+            font-weight: bold;
+            font-size: 14px;
+        }
+        #progressText {
+            margin-top: 10px;
+            text-align: center;
+            color: #aaa;
+        }
+        #timeRemaining {
+            margin-top: 5px;
+            text-align: center;
+            color: #888;
+            font-size: 12px;
+        }
+    </style>
+</head>
+<body>
+    <h1>Verifiable Pong</h1>
+    <canvas id="gameCanvas" width="800" height="400"></canvas>
+    <div id="info">
+        <div id="score">Player 1: 0 | Player 2: 0</div>
+        <div id="controls">
+            <button onclick="startGame()">Start Game</button>
+            <button onclick="resetGame()">Reset</button>
+            <button onclick="toggleAI()">Toggle AI (P2): <span id="aiStatus">ON</span></button>
+        </div>
+        <div id="status">Disconnected</div>
+    </div>
+    
+    <div id="proofProgress">
+        <div class="progress-container">
+            <div class="progress-bar" id="progressBar" data-percent="0%"></div>
+        </div>
+        <div id="progressText">Initializing proof...</div>
+        <div id="timeRemaining"></div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const statusEl = document.getElementById('status');
+        const scoreEl = document.getElementById('score');
+        const aiStatusEl = document.getElementById('aiStatus');
+
+        // Game constants
+        const CANVAS_WIDTH = 800;
+        const CANVAS_HEIGHT = 400;
+        const PADDLE_HEIGHT = 80;
+        const PADDLE_WIDTH = 10;
+        const BALL_SIZE = 10;
+        const PADDLE_SPEED = 5;
+        const BALL_SPEED = 4;
+        const WINNING_SCORE = 11;
+
+        // Game state
+        let gameState = {
+            frame: 0,
+            player1Y: CANVAS_HEIGHT / 2 - PADDLE_HEIGHT / 2,
+            player2Y: CANVAS_HEIGHT / 2 - PADDLE_HEIGHT / 2,
+            ballX: CANVAS_WIDTH / 2,
+            ballY: CANVAS_HEIGHT / 2,
+            ballVX: BALL_SPEED,
+            ballVY: 0,
+            score1: 0,
+            score2: 0,
+            gameActive: false,
+            aiEnabled: true,
+            sessionId: null
+        };
+
+        // Input tracking
+        const keys = {};
+        let ws = null;
+        let inputBuffer = [];
+
+        // WebSocket connection
+        function connectWebSocket() {
+            ws = new WebSocket('ws://127.0.0.1:8080');
+            
+            ws.onopen = () => {
+                statusEl.textContent = 'Connected to prover';
+                statusEl.className = 'connected';
+            };
+            
+            ws.onclose = () => {
+                statusEl.textContent = 'Disconnected from prover';
+                statusEl.className = 'disconnected';
+                setTimeout(connectWebSocket, 2000);
+            };
+            
+            ws.onerror = (error) => {
+                console.error('WebSocket error:', error);
+                statusEl.textContent = 'Connection error';
+                statusEl.className = 'disconnected';
+            };
+            
+            ws.onmessage = (event) => {
+                try {
+                    const data = JSON.parse(event.data);
+                    console.log('Received message:', data);
+                    
+                    if (data.type === 'session_created') {
+                        gameState.sessionId = data.session_id;
+                        statusEl.textContent = `Game session: ${data.session_id}`;
+                    } else if (data.type === 'proof_progress') {
+                        // Show progress bar
+                        document.getElementById('proofProgress').style.display = 'block';
+                        
+                        // Update progress bar
+                        const progressBar = document.getElementById('progressBar');
+                        progressBar.style.width = `${data.percent}%`;
+                        progressBar.setAttribute('data-percent', `${data.percent}%`);
+                        
+                        // Update text
+                        document.getElementById('progressText').textContent = data.message;
+                        
+                        // Update time remaining
+                        if (data.estimated_remaining) {
+                            const timeText = data.estimated_remaining > 60 
+                                ? `${Math.round(data.estimated_remaining / 60)} minutes remaining`
+                                : `${Math.round(data.estimated_remaining)} seconds remaining`;
+                            document.getElementById('timeRemaining').textContent = timeText;
+                        }
+                        
+                        statusEl.textContent = `Generating proof: ${data.percent}%`;
+                        statusEl.className = 'proving';
+                    } else if (data.type === 'proof_complete') {
+                        // Update progress to 100%
+                        const progressBar = document.getElementById('progressBar');
+                        progressBar.style.width = '100%';
+                        progressBar.setAttribute('data-percent', '100%');
+                        
+                        document.getElementById('progressText').textContent = 
+                            `✅ Proof complete! ${data.events_verified} events verified in ${data.proof_time.toFixed(1)}s`;
+                        document.getElementById('timeRemaining').textContent = 
+                            data.valid ? 'Fair play verified!' : '⚠️ Cheating detected!';
+                        
+                        statusEl.textContent = `✅ Winner: Player ${data.winner} | Proof time: ${data.proof_time.toFixed(1)}s`;
+                        statusEl.className = 'connected';
+                        
+                        // Keep the progress bar visible with the final state
+                        // Only hide when a new game starts
+                    } else if (data.type === 'error') {
+                        statusEl.textContent = `❌ Error: ${data.message}`;
+                        statusEl.className = 'disconnected';
+                        document.getElementById('proofProgress').style.display = 'none';
+                    }
+                } catch (e) {
+                    console.error('Failed to parse message:', e, event.data);
+                }
+            };
+        }
+
+        // Input handlers
+        document.addEventListener('keydown', (e) => {
+            keys[e.key] = true;
+        });
+        
+        document.addEventListener('keyup', (e) => {
+            keys[e.key] = false;
+        });
+
+        // Game functions
+        function startGame() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                alert('Not connected to prover. Please wait...');
+                return;
+            }
+            
+            // Hide previous proof progress when starting new game
+            document.getElementById('proofProgress').style.display = 'none';
+            
+            // Generate session ID
+            gameState.sessionId = 'game_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+            
+            // Send session start
+            ws.send(JSON.stringify({
+                type: 'session_start',
+                session_id: gameState.sessionId
+            }));
+            
+            resetGame();
+            gameState.gameActive = true;
+            statusEl.textContent = `Game active - Session: ${gameState.sessionId}`;
+            statusEl.className = 'connected';
+        }
+
+        function resetGame() {
+            gameState.frame = 0;
+            gameState.player1Y = CANVAS_HEIGHT / 2 - PADDLE_HEIGHT / 2;
+            gameState.player2Y = CANVAS_HEIGHT / 2 - PADDLE_HEIGHT / 2;
+            gameState.ballX = CANVAS_WIDTH / 2;
+            gameState.ballY = CANVAS_HEIGHT / 2;
+            gameState.ballVX = BALL_SPEED;
+            gameState.ballVY = 0;
+            gameState.score1 = 0;
+            gameState.score2 = 0;
+            gameState.gameActive = false;
+            inputBuffer = [];
+            updateScore();
+        }
+
+        function toggleAI() {
+            gameState.aiEnabled = !gameState.aiEnabled;
+            aiStatusEl.textContent = gameState.aiEnabled ? 'ON' : 'OFF';
+        }
+
+        function updateScore() {
+            scoreEl.textContent = `Player 1: ${gameState.score1} | Player 2: ${gameState.score2}`;
+        }
+
+        function sendGameInput() {
+            if (!ws || ws.readyState !== WebSocket.OPEN || !gameState.sessionId) return;
+            
+            const input = {
+                type: 'game_input',
+                session_id: gameState.sessionId,
+                frame: gameState.frame,
+                player1_y: Math.round(gameState.player1Y),
+                player2_y: Math.round(gameState.player2Y),
+                ball_x: Math.round(gameState.ballX),
+                ball_y: Math.round(gameState.ballY),
+                ball_vx: Math.round(gameState.ballVX),
+                ball_vy: Math.round(gameState.ballVY),
+                score1: gameState.score1,
+                score2: gameState.score2
+            };
+            
+            inputBuffer.push(input);
+            
+            // Send every 10 frames to reduce traffic
+            if (gameState.frame % 10 === 0) {
+                ws.send(JSON.stringify(input));
+            }
+        }
+
+        function updateGame() {
+            if (!gameState.gameActive) return;
+            
+            gameState.frame++;
+            
+            // Player 1 controls (W/S)
+            if (keys['w'] || keys['W']) {
+                gameState.player1Y = Math.max(0, gameState.player1Y - PADDLE_SPEED);
+            }
+            if (keys['s'] || keys['S']) {
+                gameState.player1Y = Math.min(CANVAS_HEIGHT - PADDLE_HEIGHT, gameState.player1Y + PADDLE_SPEED);
+            }
+            
+            // Player 2 controls (Arrow keys or AI)
+            if (gameState.aiEnabled) {
+                // Simple AI - follow ball
+                const paddleCenter = gameState.player2Y + PADDLE_HEIGHT / 2;
+                if (paddleCenter < gameState.ballY - 10) {
+                    gameState.player2Y = Math.min(CANVAS_HEIGHT - PADDLE_HEIGHT, gameState.player2Y + PADDLE_SPEED);
+                } else if (paddleCenter > gameState.ballY + 10) {
+                    gameState.player2Y = Math.max(0, gameState.player2Y - PADDLE_SPEED);
+                }
+            } else {
+                if (keys['ArrowUp']) {
+                    gameState.player2Y = Math.max(0, gameState.player2Y - PADDLE_SPEED);
+                }
+                if (keys['ArrowDown']) {
+                    gameState.player2Y = Math.min(CANVAS_HEIGHT - PADDLE_HEIGHT, gameState.player2Y + PADDLE_SPEED);
+                }
+            }
+            
+            // Update ball position
+            gameState.ballX += gameState.ballVX;
+            gameState.ballY += gameState.ballVY;
+            
+            // Ball collision with top/bottom walls
+            if (gameState.ballY <= 0 || gameState.ballY >= CANVAS_HEIGHT - BALL_SIZE) {
+                gameState.ballVY = -gameState.ballVY;
+                gameState.ballY = Math.max(0, Math.min(CANVAS_HEIGHT - BALL_SIZE, gameState.ballY));
+            }
+            
+            // Ball collision with paddles
+            // Left paddle (Player 1)
+            if (gameState.ballX <= PADDLE_WIDTH + 10 && 
+                gameState.ballX > PADDLE_WIDTH &&
+                gameState.ballY + BALL_SIZE >= gameState.player1Y &&
+                gameState.ballY <= gameState.player1Y + PADDLE_HEIGHT) {
+                gameState.ballVX = Math.abs(gameState.ballVX);
+                const relativeIntersectY = (gameState.player1Y + PADDLE_HEIGHT/2) - (gameState.ballY + BALL_SIZE/2);
+                gameState.ballVY = -(relativeIntersectY / (PADDLE_HEIGHT/2)) * BALL_SPEED;
+            }
+            
+            // Right paddle (Player 2)
+            if (gameState.ballX >= CANVAS_WIDTH - PADDLE_WIDTH - 10 - BALL_SIZE &&
+                gameState.ballX < CANVAS_WIDTH - PADDLE_WIDTH - BALL_SIZE &&
+                gameState.ballY + BALL_SIZE >= gameState.player2Y &&
+                gameState.ballY <= gameState.player2Y + PADDLE_HEIGHT) {
+                gameState.ballVX = -Math.abs(gameState.ballVX);
+                const relativeIntersectY = (gameState.player2Y + PADDLE_HEIGHT/2) - (gameState.ballY + BALL_SIZE/2);
+                gameState.ballVY = -(relativeIntersectY / (PADDLE_HEIGHT/2)) * BALL_SPEED;
+            }
+            
+            // Scoring
+            if (gameState.ballX < 0) {
+                gameState.score2++;
+                resetBall();
+                updateScore();
+            }
+            if (gameState.ballX > CANVAS_WIDTH) {
+                gameState.score1++;
+                resetBall();
+                updateScore();
+            }
+            
+            // Check for winner
+            if (gameState.score1 >= WINNING_SCORE || gameState.score2 >= WINNING_SCORE) {
+                endGame();
+            }
+            
+            // Send input to prover
+            sendGameInput();
+        }
+
+        function resetBall() {
+            gameState.ballX = CANVAS_WIDTH / 2;
+            gameState.ballY = CANVAS_HEIGHT / 2;
+            gameState.ballVX = (Math.random() > 0.5 ? 1 : -1) * BALL_SPEED;
+            gameState.ballVY = (Math.random() - 0.5) * BALL_SPEED;
+        }
+
+        function endGame() {
+            gameState.gameActive = false;
+            const winner = gameState.score1 >= WINNING_SCORE ? 1 : 2;
+            
+            // Send final state and end session
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({
+                    type: 'session_end',
+                    session_id: gameState.sessionId,
+                    winner: winner,
+                    final_score1: gameState.score1,
+                    final_score2: gameState.score2,
+                    inputs: inputBuffer
+                }));
+                
+                statusEl.textContent = `Game Over! Player ${winner} wins. Generating proof...`;
+                statusEl.className = 'proving';
+            }
+        }
+
+        function render() {
+            // Clear canvas
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+            
+            // Draw center line
+            ctx.strokeStyle = '#fff';
+            ctx.setLineDash([5, 15]);
+            ctx.beginPath();
+            ctx.moveTo(CANVAS_WIDTH / 2, 0);
+            ctx.lineTo(CANVAS_WIDTH / 2, CANVAS_HEIGHT);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            
+            // Draw paddles
+            ctx.fillStyle = '#fff';
+            ctx.fillRect(10, gameState.player1Y, PADDLE_WIDTH, PADDLE_HEIGHT);
+            ctx.fillRect(CANVAS_WIDTH - PADDLE_WIDTH - 10, gameState.player2Y, PADDLE_WIDTH, PADDLE_HEIGHT);
+            
+            // Draw ball
+            ctx.fillRect(gameState.ballX, gameState.ballY, BALL_SIZE, BALL_SIZE);
+            
+            // Draw scores
+            ctx.font = '48px monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(gameState.score1, CANVAS_WIDTH / 4, 60);
+            ctx.fillText(gameState.score2, 3 * CANVAS_WIDTH / 4, 60);
+        }
+
+        function gameLoop() {
+            updateGame();
+            render();
+            requestAnimationFrame(gameLoop);
+        }
+
+        // Initialize
+        connectWebSocket();
+        gameLoop();
+    </script>
+</body>
+</html>

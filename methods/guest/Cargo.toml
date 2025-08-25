@@ -1,0 +1,31 @@
+[package]
+name = "game_inputs_guest"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+risc0-zkvm = { version = "2.3", default-features = false, features = ["std"] }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+sha2 = { version = "0.10", default-features = false }
+
+[lib]
+crate-type = ["rlib"]
+
+[[bin]]
+name = "game_inputs"
+path = "src/bin/game_inputs.rs"
+
+[[bin]]
+name = "pong_verifier"
+path = "src/bin/pong_verifier.rs"
+
+[[bin]]
+name = "pong_winner"
+path = "src/bin/pong_winner.rs"
+
+[[bin]]
+name = "pong_physics"
+path = "src/bin/pong_physics.rs"
+
+

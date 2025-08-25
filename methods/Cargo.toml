@@ -1,0 +1,13 @@
+[package]
+name = "methods"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+
+[build-dependencies]
+risc0-build = { version = "2.3", default-features = false }
+
+[package.metadata.risc0]
+methods = ["guest"]
+
